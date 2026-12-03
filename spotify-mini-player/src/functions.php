@@ -367,10 +367,15 @@ function createAndPlayLikedSongsPlaylist($w)
 
         $newplaylisttracks = array();
         foreach ($savedMySavedTracks as $track) {
-            $newplaylisttracks[] = $track->id;
+            // skip tracks that are no longer available
+            if (isset($track->id) && $track->id != '') {
+                $newplaylisttracks[] = $track->id;
+            }
         }
 
-        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, false, false);
+        // the playlist was just created: no need to check for duplicates.
+        // If adding fails, remove the playlist so that no empty 'Liked Songs' playlist is left behind
+        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, true, false, true);
         if (is_numeric($ret) && $ret > 0) {
             sleep(2);
 
@@ -4318,7 +4323,7 @@ function addTracksToYourMusic($w, $tracks, $allow_duplicate = true)
  * @param bool  $allow_duplicate (default: true)
  * @param bool  $refreshLibrary  (default: true)
  */
-function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_duplicate = true, $refreshLibrary = true)
+function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_duplicate = true, $refreshLibrary = true, $removePlaylistOnError = false)
 {
     $tracks_with_no_dup = array();
     if (!$allow_duplicate) {
@@ -4347,6 +4352,8 @@ function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_
             $i = 0;
             do {
                 $output = array_slice($tracks, $offset, 100);
+                // when prepending, insert each chunk after the previous one to keep the order
+                $position = $offset;
                 $offset += 100;
 
                 if (count($output)) {
@@ -4354,12 +4361,27 @@ function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_
                     $output = array_map(function ($t) {
                         return toSpotifyUri($t, 'track');
                     }, $output);
+                    $options = array();
                     if (getenv('append_to_playlist_when_adding_tracks') == 0) {
-                        $api->addPlaylistItems($playlist_id, $output, array(
-                            'position' => 0,
-                        ));
-                    } else {
-                        $api->addPlaylistItems($playlist_id, $output);
+                        $options['position'] = $position;
+                    }
+                    // retry transient errors per chunk, so that chunks already added are not sent twice
+                    $nb_retry = 0;
+                    while (true) {
+                        try {
+                            $api->addPlaylistItems($playlist_id, $output, $options);
+                            break;
+                        } catch (SpotifyWebAPI\SpotifyWebAPIException $e) {
+                            $code = $e->getCode();
+                            $transient = in_array($code, array(500, 502, 503, 504))
+                                || strpos(strtolower($e->getMessage()), 'ssl') !== false;
+                            if (!$transient || $nb_retry >= 4) {
+                                throw $e;
+                            }
+                            logMsg($w, 'Error(addTracksToPlaylist): retry ' . $nb_retry . ' (exception ' . jTraceEx($e) . ')');
+                            ++$nb_retry;
+                            sleep(5);
+                        }
                     }
                     ++$i;
                 }
@@ -4372,6 +4394,14 @@ function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_
             } while (count($output) > 0);
         } catch (SpotifyWebAPI\SpotifyWebAPIException $e) {
             logMsg($w, 'Error(addTracksToPlaylist): (exception ' . jTraceEx($e) . ')');
+            if ($removePlaylistOnError) {
+                // the playlist was created only for this operation: do not leave it behind
+                try {
+                    removeFromLibrary($w, array('spotify:playlist:' . $playlist_id));
+                } catch (SpotifyWebAPI\SpotifyWebAPIException $e2) {
+                    logMsg($w, 'Error(addTracksToPlaylist): cannot remove playlist ' . $playlist_id . ' (exception ' . jTraceEx($e2) . ')');
+                }
+            }
             handleSpotifyWebAPIException($w, $e);
 
             return false;
