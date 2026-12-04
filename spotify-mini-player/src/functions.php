@@ -393,12 +393,13 @@ function createAndPlayLikedSongsPlaylist($w)
                     return;
                 }
             }
+            // do not add the playlist to the library.
+            // Unfollow it first: the calls below exit on error, and would leave the playlist behind
+            unfollowThePlaylist($w, $json->uri);
+
             addPlaylistToPlayQueue($w, $json->uri, $json->name);
             $playlist_artwork_path = getPlaylistArtwork($w, $json->uri, true, false, $use_artworks);
             displayNotificationWithArtwork($w, '🔈♥️ Liked Songs ', $playlist_artwork_path, 'Play Liked Songs');
-
-            // do not add the playlist to the library
-            unfollowThePlaylist($w, $json->uri);
 
             return;
         } elseif (is_numeric($ret) && $ret == 0) {
@@ -2447,6 +2448,37 @@ function spotifySessionHolder($session = null)
 }
 
 /**
+ * callWebApiWithRetry function.
+ * Calls $fn and retries transient Spotify Web API errors (500, 502, 503, 504 and SSL transport errors).
+ * Any other error, or the last failed attempt, is re-thrown to the caller.
+ * Do not use it for calls that make Alfred wait while typing (script filters), unless $max_retry is 0.
+ *
+ * @param mixed    $w
+ * @param string   $label     used in the log
+ * @param callable $fn        performs the API call and returns its result
+ * @param int      $max_retry (default: 4)
+ * @param int      $delay     seconds between attempts (default: 5)
+ */
+function callWebApiWithRetry($w, $label, $fn, $max_retry = 4, $delay = 5)
+{
+    $nb_retry = 0;
+    while (true) {
+        try {
+            return $fn();
+        } catch (SpotifyWebAPI\SpotifyWebAPIException $e) {
+            $transient = in_array($e->getCode(), array(500, 502, 503, 504))
+                || strpos(strtolower($e->getMessage()), 'ssl') !== false;
+            if (!$transient || $nb_retry >= $max_retry) {
+                throw $e;
+            }
+            logMsg($w, 'Error(' . $label . '): retry ' . $nb_retry . ' (exception ' . jTraceEx($e) . ')');
+            ++$nb_retry;
+            sleep($delay);
+        }
+    }
+}
+
+/**
  * getSpotifyWebAPI function.
  *
  * @param mixed $w
@@ -3287,7 +3319,7 @@ function addAlbumToPlayQueue($w, $album_uri, $album_name)
     $output_application = getSetting($w, 'output_application');
 
     if ($output_application != 'MOPIDY') {
-        $tracks = getTheAlbumFullTracks($w, $album_uri);
+        $tracks = getTheAlbumFullTracks($w, $album_uri, true);
         if ($tracks == false) {
             displayNotificationWithArtwork($w, 'Cannot get tracks for album ' . $album_name, './images/warning.png', 'Error!');
 
@@ -4366,23 +4398,9 @@ function addTracksToPlaylist($w, $tracks, $playlist_uri, $playlist_name, $allow_
                         $options['position'] = $position;
                     }
                     // retry transient errors per chunk, so that chunks already added are not sent twice
-                    $nb_retry = 0;
-                    while (true) {
-                        try {
-                            $api->addPlaylistItems($playlist_id, $output, $options);
-                            break;
-                        } catch (SpotifyWebAPI\SpotifyWebAPIException $e) {
-                            $code = $e->getCode();
-                            $transient = in_array($code, array(500, 502, 503, 504))
-                                || strpos(strtolower($e->getMessage()), 'ssl') !== false;
-                            if (!$transient || $nb_retry >= 4) {
-                                throw $e;
-                            }
-                            logMsg($w, 'Error(addTracksToPlaylist): retry ' . $nb_retry . ' (exception ' . jTraceEx($e) . ')');
-                            ++$nb_retry;
-                            sleep(5);
-                        }
-                    }
+                    callWebApiWithRetry($w, 'addTracksToPlaylist', function () use ($api, $playlist_id, $output, $options) {
+                        return $api->addPlaylistItems($playlist_id, $output, $options);
+                    });
                     ++$i;
                 }
                 /*
@@ -4901,7 +4919,7 @@ function createRadioArtistPlaylist($w, $artist_name, $artist_uri)
             return false;
         }
 
-        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, false, false);
+        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, true, false);
         if (is_numeric($ret) && $ret > 0) {
             if ($is_autoplay_playlist) {
                 sleep(2);
@@ -5020,7 +5038,7 @@ function createSimilarPlaylist($w, $playlist_name, $playlist_uri)
             return false;
         }
 
-        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, false, false);
+        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, true, false);
         if (is_numeric($ret) && $ret > 0) {
             if ($is_autoplay_playlist) {
                 sleep(2);
@@ -5115,7 +5133,7 @@ function createCompleteCollectionArtistPlaylist($w, $artist_name, $artist_uri)
             return false;
         }
 
-        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, false, false);
+        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, true, false);
         if (is_numeric($ret) && $ret > 0) {
             if ($is_autoplay_playlist) {
                 sleep(2);
@@ -5259,7 +5277,7 @@ function createRadioSongPlaylist($w, $track_name, $track_uri, $artist_name)
             return false;
         }
 
-        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, false, false);
+        $ret = addTracksToPlaylist($w, $newplaylisttracks, $json->uri, $json->name, true, false);
         if (is_numeric($ret) && $ret > 0) {
             if ($is_autoplay_playlist) {
                 sleep(2);
@@ -5332,7 +5350,7 @@ function getThePlaylistTracks($w, $playlist_uri)
         $offsetGetUserPlaylistTracks = 0;
         $limitGetUserPlaylistTracks = 100;
         do {
-            $userPlaylistTracks = $api->getPlaylistItems($playlist_id, array(
+            $options = array(
                 'fields' => array(
                     'total',
                     'items(is_local,item(id,is_playable,linked_from),track(id,is_playable,linked_from))',
@@ -5340,7 +5358,10 @@ function getThePlaylistTracks($w, $playlist_uri)
                 'limit' => $limitGetUserPlaylistTracks,
                 'offset' => $offsetGetUserPlaylistTracks,
                 'market' => getMarket($country_code),
-            ));
+            );
+            $userPlaylistTracks = callWebApiWithRetry($w, 'getThePlaylistTracks', function () use ($api, $playlist_id, $options) {
+                return $api->getPlaylistItems($playlist_id, $options);
+            });
 
             foreach ($userPlaylistTracks->items as $item) {
                 $track = getPlaylistItemEntry($item);
@@ -5385,10 +5406,13 @@ function getTheAlbumTracks($w, $album_uri)
         $offsetGetAlbumTracks = 0;
         $limitGetAlbumTracks = 50;
         do {
-            $albumTracks = $api->getAlbumTracks($tmp[2], array(
+            $options = array(
                 'limit' => $limitGetAlbumTracks,
                 'offset' => $offsetGetAlbumTracks,
-            ));
+            );
+            $albumTracks = callWebApiWithRetry($w, 'getTheAlbumTracks', function () use ($api, $tmp, $options) {
+                return $api->getAlbumTracks($tmp[2], $options);
+            });
 
             foreach ($albumTracks->items as $track) {
                 $tracks[] = $track->id;
@@ -5437,12 +5461,16 @@ function getTheArtistAlbums($w, $artist_uri, $country_code, $actionMode = false,
             );
         }
         do {
-            $userArtistAlbums = $api->getArtistAlbums($tmp[2], array(
+            $options = array(
                 'album_type' => $album_type,
                 'market' => getMarket($country_code),
                 'limit' => $limitGetArtistAlbums,
                 'offset' => $offsetGetArtistAlbums,
-            ));
+            );
+            // retry only in action mode: in a script filter, Alfred would wait
+            $userArtistAlbums = callWebApiWithRetry($w, 'getTheArtistAlbums', function () use ($api, $tmp, $options) {
+                return $api->getArtistAlbums($tmp[2], $options);
+            }, $actionMode ? 4 : 0);
 
             foreach ($userArtistAlbums->items as $album) {
                 $simplified_albums[] = $album;
@@ -5598,11 +5626,15 @@ function getTheAlbumFullTracks($w, $album_uri, $actionMode = false)
         $offsetGetAlbumTracks = 0;
         $limitGetAlbumTracks = 50;
         do {
-            $albumTracks = $api->getAlbumTracks($tmp[2], array(
+            $options = array(
                 'limit' => $limitGetAlbumTracks,
                 'offset' => $offsetGetAlbumTracks,
                 'market' => getMarket($country_code),
-            ));
+            );
+            // retry only in action mode: in a script filter, Alfred would wait
+            $albumTracks = callWebApiWithRetry($w, 'getTheAlbumFullTracks', function () use ($api, $tmp, $options) {
+                return $api->getAlbumTracks($tmp[2], $options);
+            }, $actionMode ? 4 : 0);
 
             foreach ($albumTracks->items as $track) {
                 $tracks[] = $track;
@@ -5647,11 +5679,14 @@ function getThePlaylistFullTracks($w, $playlist_uri)
         $offsetGetUserPlaylistTracks = 0;
         $limitGetUserPlaylistTracks = 100;
         do {
-            $userPlaylistTracks = $api->getPlaylistItems($playlist_id, array(
+            $options = array(
                 'fields' => getPlaylistItemsFields(),
                 'limit' => $limitGetUserPlaylistTracks,
                 'offset' => $offsetGetUserPlaylistTracks,
-            ));
+            );
+            $userPlaylistTracks = callWebApiWithRetry($w, 'getThePlaylistFullTracks', function () use ($api, $playlist_id, $options) {
+                return $api->getPlaylistItems($playlist_id, $options);
+            });
 
             foreach ($userPlaylistTracks->items as $item) {
                 $track = getPlaylistItemEntry($item);
