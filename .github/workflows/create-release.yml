@@ -14,16 +14,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
       # issues need to be closed to generate release notes
+      # gh instead of lee-dohm/close-matching-issues (Node.js 20, no longer maintained)
       - name: Close issues
-        id: close_issues
-        uses: lee-dohm/close-matching-issues@v2
-        with:
-          query: "milestone:${{ github.event.milestone.title }}"
-          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue list --repo "${{ github.repository }}" --milestone "${{ github.event.milestone.number }}" \
+            --state open --limit 500 --json number --jq '.[].number' | \
+          while read -r number; do
+            gh issue close "$number" --repo "${{ github.repository }}"
+          done
       # The issue list lags a few seconds behind the close above: querying it right away
       # returns no closed issues and empty release notes (v-14.5 run, 3 s after the close).
       - name: Wait for closed issues to be visible
@@ -61,11 +65,6 @@ jobs:
             exit 1
           fi
           cat ./temp_release_notes/release_file.md
-      - name: Read temp_release_notes/release_file.md
-        id: read_release_file
-        uses: juliangruber/read-file-action@v1
-        with:
-          path: ./temp_release_notes/release_file.md
       - name: Update version in plist
         run: |
           sed "/version/{n;s/<string>[0-9]*\.[0-9]*<\/string>/<string>${{ github.event.milestone.title }}<\/string>/g}" ./spotify-mini-player/info.plist > ./spotify-mini-player/info.plist.tmp
@@ -78,31 +77,21 @@ jobs:
           commit-message: 'updating version'
           files: ./spotify-mini-player/info.plist
           name: Vincent de Saboulin
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@latest
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # This token is provided by Actions, you do not need to create your own token
-        with:
-          tag_name: v-${{ github.event.milestone.title }}
-          release_name: Version ${{ github.event.milestone.title }}
-          body: |
-            ${{ steps.read_release_file.outputs.content }}
-          draft: false
-          prerelease: false
       - name: Build project # This would actually build your project, using zip for an example artifact
         run: |
-          cd ./spotify-mini-player && zip -r ../spotifyminiplayer.alfredworkflow * -x \*.git\* -x \*.zip\* -x \*.idraw\* -x \temp_release_notes.*\* -x \composer.*\* -x vendor/jwilsson/spotify-web-api-[...]
-      - name: Upload Release Asset
-        id: upload-release-asset
-        uses: actions/upload-release-asset@v1
+          cd ./spotify-mini-player && zip -r ../spotifyminiplayer.alfredworkflow * -x \*.git\* -x \*.zip\* -x \*.idraw\* -x \temp_release_notes.*\* -x \composer.*\* -x vendor/jwilsson/spotify-web-api-php/tests/**\*
+      # gh instead of actions/create-release and actions/upload-release-asset: both are archived,
+      # use the deprecated set-output command and target Node.js 20.
+      # --target master: tag the "updating version" commit pushed above, like create-release did.
+      - name: Create Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./spotifyminiplayer.alfredworkflow
-          asset_name: spotifyminiplayer.alfredworkflow
-          asset_content_type: application/zip
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v-${{ github.event.milestone.title }}" ./spotifyminiplayer.alfredworkflow \
+            --repo "${{ github.repository }}" \
+            --target master \
+            --title "Version ${{ github.event.milestone.title }}" \
+            --notes-file ./temp_release_notes/release_file.md
       # Gallery reviewers want the Changelog field in a ```changelog block (the issue form
       # renders it that way) and written for users, not as bug reports (gallery-edits #587, #588).
       # Write the user-facing changelog in the milestone description, one change per line;
