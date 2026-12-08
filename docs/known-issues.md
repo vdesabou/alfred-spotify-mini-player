@@ -2,7 +2,7 @@
 layout: article
 permalink: /known-issues/
 title: "Known Issues"
-modified: 2026-11-19
+modified: 2026-12-08
 excerpt: "List of Known Issues."
 image:
   feature:
@@ -55,3 +55,10 @@ Note:
 
 PHP 5.5.0 or later is required for authentication. This is because I am using the PHP CLI [built-in web server](http://php.net/manual/en/features.commandline.webserver.php) for Oauth process. If you use an older version, install php from brew as explained above.
 
+## Fuzzy search returns no results (fzf not installed)
+
+**Fuzzy Search** (*Enable Fuzzy Search* in the workflow configuration) relies on [fzf](https://github.com/junegunn/fzf), which is not installed by default on macOS. The workflow also uses fzf for search while the library is being created, even when Fuzzy Search is disabled. Without fzf, search returns no results, which looks like a library or Spotify Web API problem.
+
+* Install fzf: `brew install fzf`
+
+The workflow now shows a *Fuzzy search needs fzf, which is not installed* row when this happens. If search used to work and suddenly stopped, check whether fzf was removed (for example by a Homebrew cleanup or a migration to a new Mac): `command -v fzf` in Terminal must print a path.
