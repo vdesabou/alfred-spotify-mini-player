@@ -3,7 +3,7 @@ layout: article
 permalink: /setup/
 title: "Setup"
 date: 2015-01-01
-modified: 2021-10-25
+modified: 2026-12-08
 toc: true
 share: false
 noindex: false
@@ -15,6 +15,12 @@ noindex: false
 {: .notice-danger}
 
 If you're still using Alfred 4, then click [here](https://alfred-spotify-mini-player.com/setup-pre-alfred5) for how to setup.
+
+## Prerequisites
+
+* `php`: macOS Monterey and later no longer ship it, install it with `brew install php` (see [Known Issues]({{ site.url }}/known-issues/#install-php-macos-monterey-and-above)).
+
+* `fzf`: needed for **Fuzzy Search** (and used for search while the library is being created), install it with `brew install fzf` (see [Known Issues]({{ site.url }}/known-issues/#fuzzy-search-returns-no-results-fzf-not-installed)).
 
 ## Download and install the workflow
 
