@@ -250,9 +250,21 @@ function getFuzzySearchResults($w, $update_in_progress, $query, $table_name, $ta
         }
     }
 
+    $fzf = getFzfPath();
+    if ($fzf == '') {
+        // Without this row the search just returns nothing, which looks like a library or Web API problem
+        static $fzf_warning_displayed = false;
+        if (!$fzf_warning_displayed) {
+            $fzf_warning_displayed = true;
+            logMsg($w, 'Error(getFuzzySearchResults): fzf is not installed, fuzzy search returns no results');
+            $w->result(null, 'help', 'Fuzzy search needs fzf, which is not installed', array('Install it with: brew install fzf (or disable Fuzzy Search in the workflow configuration)', 'alt' => '', 'cmd' => '', 'shift' => '', 'fn' => '', 'ctrl' => '',), './images/warning.png', 'no', null, '');
+        }
+        return array();
+    }
+
     $delimiter = '{::}';
 
-    exec("/usr/bin/sqlite3 -separator $delimiter '$dbfile' 'select " . implode(",", $table_columns) . " from " . $table_name . " " . $where_clause . ";' | fzf --filter \"$query\" --delimiter=\"$delimiter\" --nth=\"$nth\"", $retArr, $retVal);
+    exec("/usr/bin/sqlite3 -separator $delimiter '$dbfile' 'select " . implode(",", $table_columns) . " from " . $table_name . " " . $where_clause . ";' | " . escapeshellarg($fzf) . " --filter \"$query\" --delimiter=\"$delimiter\" --nth=\"$nth\"", $retArr, $retVal);
 
     $i = 0;
     $results = array();
@@ -267,6 +279,30 @@ function getFuzzySearchResults($w, $update_in_progress, $query, $table_name, $ta
         }
     }
     return $results;
+}
+
+/**
+ * getFzfPath function.
+ *
+ * Returns the path of the fzf binary used by fuzzy search, or '' when it is not installed.
+ * Homebrew locations are checked explicitly because they are not always in the PATH Alfred gives to scripts.
+ */
+function getFzfPath()
+{
+    static $fzf = null;
+    if ($fzf !== null) {
+        return $fzf;
+    }
+    $fzf = trim((string) exec('command -v fzf 2>/dev/null'));
+    if ($fzf == '') {
+        foreach (array('/opt/homebrew/bin/fzf', '/usr/local/bin/fzf') as $candidate) {
+            if (is_executable($candidate)) {
+                $fzf = $candidate;
+                break;
+            }
+        }
+    }
+    return $fzf;
 }
 
 /**
